@@ -34,20 +34,10 @@ Panel {
 
   // The service is mounted once by omarchy-shell and shared by every bar
   // instance. This keeps the state and toggle in sync across all monitors.
-  QtObject {
-    id: emptyVpn
-    property string status: "disconnected"
-    property string portal: ""
-    property int uptimeSeconds: 0
-    property bool pkgInstalled: true
-    property string lastError: ""
-    property bool uiActive: false
-    property bool busy: false
-    function refresh() {}
-    function toggle() {}
-    function up() {}
-    function down() {}
-    function installPackage() {}
+  // Until it is available, this widget runs its own copy so the icon reflects
+  // the real tunnel state instead of staying dim.
+  Service {
+    id: localVpn
   }
 
   // The service can load after the widget, so resolve it with retries instead
@@ -58,7 +48,7 @@ Panel {
     moduleName: root.moduleName
   }
 
-  readonly property var vpn: serviceResolver.service || emptyVpn
+  readonly property var vpn: serviceResolver.service || localVpn
 
   IpcHandler {
     target: root.ipcTarget
