@@ -21,7 +21,7 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   
-  readonly property color barIconColor: vpn.uiActive ? foreground : Qt.darker(foreground, 1.55)
+  readonly property color barIconColor: vpn.uiActive ? barForeground : Qt.darker(barForeground, 1.55)
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -71,8 +71,20 @@ Panel {
     
     iconComponent: Component {
       Item {
+        id: iconRoot
         implicitWidth: Style.space(11)
         implicitHeight: Style.space(11)
+        opacity: 1.0
+
+        readonly property bool pulsing: vpn.status === "connecting" || vpn.status === "disconnecting"
+        onPulsingChanged: if (!pulsing) opacity = 1.0
+
+        SequentialAnimation on opacity {
+          running: iconRoot.pulsing
+          loops: Animation.Infinite
+          NumberAnimation { to: 0.4; duration: 600; easing.type: Easing.InOutQuad }
+          NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InOutQuad }
+        }
         
         Text {
           text: "\uf023" // lock icon
@@ -102,13 +114,6 @@ Panel {
       } else {
         root.toggle()
       }
-    }
-    
-    SequentialAnimation on opacity {
-      running: vpn.status === "connecting" || vpn.status === "disconnecting"
-      loops: Animation.Infinite
-      NumberAnimation { to: 0.4; duration: 600; easing.type: Easing.InOutQuad }
-      NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InOutQuad }
     }
   }
 
