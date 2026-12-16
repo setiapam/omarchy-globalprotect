@@ -5,12 +5,29 @@
 set -euo pipefail
 
 CONFIG_NAME="${1:-config}"
+CONFIG_DIR="$HOME/.config/globalprotect"
+AUTOSTART_FILE="$CONFIG_DIR/.autostart"
 RUN_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/omarchy-globalprotect"
 PID_FILE="$RUN_DIR/${CONFIG_NAME}.pid"
 ERROR_FILE="$RUN_DIR/${CONFIG_NAME}.error"
 AUTH_LOG="$RUN_DIR/${CONFIG_NAME}-auth.log"
+SERVICE_NAME="omarchy-globalprotect.service"
 
 echo "==> Disconnecting GlobalProtect VPN..."
+
+# Disable and stop the user systemd auto-connect service if present.
+if command -v systemctl >/dev/null 2>&1; then
+  svc_state=$(systemctl --user show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null || true)
+  if [[ "$svc_state" == "active" || "$svc_state" == "activating" || "$svc_state" == "reloading" ]] || \
+     systemctl --user is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+    echo "==> Disabling and stopping systemd service..."
+    systemctl --user disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
+  fi
+  systemctl --user reset-failed "$SERVICE_NAME" >/dev/null 2>&1 || true
+fi
+
+# Remove GUI autostart flag if present.
+rm -f "$AUTOSTART_FILE"
 
 # gpclient runs as root. Its lock file contains the PID of the active client.
 # Prefer the sudoers-whitelisted helper so disconnecting does not prompt; fall

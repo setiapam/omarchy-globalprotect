@@ -41,6 +41,12 @@ active_pid=$(pgrep -f "gpclient connect" 2>/dev/null | head -1 || true)
 # The headless SAML helper and hidden browser run before/while gpclient starts.
 auth_pid=$(pgrep -f "python3 .*omarchy-globalprotect-auth|omarchy-globalprotect-auth-browser|omarchy-globalprotect-browser-wrapper" 2>/dev/null | head -1 || true)
 
+# Systemd user service state (covers network-wait and boot auto-connect).
+svc_state=""
+if command -v systemctl >/dev/null 2>&1; then
+  svc_state=$(systemctl --user show -p ActiveState --value omarchy-globalprotect.service 2>/dev/null || true)
+fi
+
 if [[ -n "$vpn_dev" ]]; then
   status="connected"
   pid="${active_pid:-}"
@@ -51,7 +57,7 @@ if [[ -n "$vpn_dev" ]]; then
       uptime_secs=$(( now - start_time ))
     fi
   fi
-elif [[ -n "$active_pid" || -n "$auth_pid" ]]; then
+elif [[ -n "$active_pid" || -n "$auth_pid" || "$svc_state" == "active" || "$svc_state" == "activating" ]]; then
   status="connecting"
   pid="${active_pid:-$auth_pid}"
 elif [[ -f "$PID_FILE" ]]; then

@@ -1,12 +1,26 @@
 #!/bin/bash
 # omarchy:summary=Connect to GlobalProtect VPN
-# omarchy:args=[config_name]
+# omarchy:args=[config_name] [--autostart]
 
 set -euo pipefail
 
-CONFIG_NAME="${1:-config}"
+AUTOSTART_MODE=false
+CONFIG_NAME="config"
+for arg in "$@"; do
+  case "$arg" in
+    --autostart) AUTOSTART_MODE=true ;;
+    *) CONFIG_NAME="$arg" ;;
+  esac
+done
+
+if [[ ! "$CONFIG_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+  echo "Error: Invalid config name '$CONFIG_NAME'. Only alphanumeric, dots, hyphens, and underscores are allowed." >&2
+  exit 1
+fi
+
 CONFIG_DIR="$HOME/.config/globalprotect"
 CONFIG_FILE="$CONFIG_DIR/$CONFIG_NAME"
+AUTOSTART_FILE="$CONFIG_DIR/.autostart"
 RUN_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/omarchy-globalprotect"
 mkdir -p "$RUN_DIR"
 chmod 700 "$RUN_DIR"
@@ -18,9 +32,31 @@ GP_LOG="$RUN_DIR/${CONFIG_NAME}-gpclient.log"
 BROWSER_WRAPPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/omarchy-globalprotect-browser-wrapper"
 HELPER="/usr/local/lib/omarchy/globalprotect-helper"
 CALLING_USER="$(id -un)"
+SERVICE_NAME="omarchy-globalprotect.service"
+SERVICE_FILE="$HOME/.config/systemd/user/$SERVICE_NAME"
 
 helper_available() {
   [[ -x "$HELPER" ]] && sudo -n -l "$HELPER" >/dev/null 2>&1
+}
+
+systemd_available() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
+disable_systemd_service() {
+  if systemd_available; then
+    if systemctl --user is-active --quiet "$SERVICE_NAME" 2>/dev/null || \
+       systemctl --user is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+      systemctl --user disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
+    fi
+    systemctl --user reset-failed "$SERVICE_NAME" >/dev/null 2>&1 || true
+  fi
+}
+
+mark_autostart_flag() {
+  mkdir -p "$CONFIG_DIR"
+  chmod 700 "$CONFIG_DIR"
+  ( umask 077; printf '%s\n' "$CONFIG_NAME" > "$AUTOSTART_FILE" )
 }
 
 rm -f "$ERROR_FILE"
@@ -41,6 +77,12 @@ fi
 if ! command -v gpclient >/dev/null 2>&1; then
   notify_error "Error: gpclient is not installed. Install globalprotect-openconnect."
   exit 1
+fi
+
+if ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -qE '^(gpd|tun)[0-9]*$' \
+  && pgrep -f '[g]pclient connect' >/dev/null 2>&1; then
+  echo "VPN is already connected"
+  exit 0
 fi
 
 existing_pid=$(cat "$PID_FILE" 2>/dev/null || true)
@@ -138,6 +180,29 @@ fi
 
 echo "==> Connecting to GlobalProtect VPN ($CONFIG_NAME)..."
 
+PORTAL_HOST="${PORTAL%%:*}"
+if [[ ! "$PORTAL_HOST" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+  PORTAL_HOST=""
+fi
+
+wait_for_network() {
+  local host="$1" timeout="${2:-45}" waited=0 ip=""
+  while (( waited < timeout )); do
+    if [[ -n "$host" ]]; then
+      ip=""
+      read -r ip _ < <(getent ahosts "$host" 2>/dev/null || true)
+      if [[ -n "$ip" ]] && ip route get "$ip" >/dev/null 2>&1; then
+        return 0
+      fi
+    elif ip -o route show default 2>/dev/null | grep -q .; then
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
 # Wait until the tunnel interface exists (or the client exits). The client
 # authenticates before it creates the interface, so process liveness alone is
 # not a connection.
@@ -168,6 +233,90 @@ wait_for_tunnel() {
   return 2
 }
 
+wait_for_tunnel_systemd() {
+  local timeout="${1:-60}" waited=0 svc_state="" svc_sub=""
+
+  while (( waited < timeout )); do
+    if ip -o link show 2>/dev/null | awk -F': ' '{print $2}' |
+      grep -qE '^(gpd|tun)[0-9]*$'; then
+      return 0
+    fi
+
+    svc_state=$(systemctl --user show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null || true)
+    svc_sub=$(systemctl --user show -p SubState --value "$SERVICE_NAME" 2>/dev/null || true)
+    if [[ "$svc_state" == "failed" || "$svc_state" == "inactive" || "$svc_sub" == "auto-restart" || "$svc_sub" == "dead" ]]; then
+      return 1
+    fi
+
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  return 2
+}
+
+connect_with_systemd() {
+  local timeout="$1" connected_msg="$2" check_browser_log="${3:-false}"
+
+  echo "==> Connecting via systemd user service ($SERVICE_NAME)..."
+  rm -f "$AUTOSTART_FILE" "$PID_FILE"
+  mkdir -p "$HOME/.config/systemd/user"
+  cat << EOF > "$SERVICE_FILE"
+[Unit]
+Description=GlobalProtect VPN Auto-Connect
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+RuntimeDirectory=omarchy-globalprotect
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment=GP_PORTAL=${PORTAL_HOST}
+Environment=GP_LOG=%t/omarchy-globalprotect/${CONFIG_NAME}-gpclient.log
+ExecStartPre=/bin/bash -c ': > "\$GP_LOG"; for _ in \$(seq 1 45); do if [[ -n "\$GP_PORTAL" ]]; then ip=""; read -r ip _ < <(getent ahosts "\$GP_PORTAL" 2>/dev/null || true); [[ -n "\$ip" ]] && ip route get "\$ip" >/dev/null 2>&1 && exit 0; elif ip -o route show default 2>/dev/null | grep -q .; then exit 0; fi; sleep 1; done; echo "Error: Network is not ready to reach \${GP_PORTAL:-portal}" >&2; exit 1'
+ExecStart=/usr/bin/sudo -n ${HELPER} connect ${CALLING_USER} ${CONFIG_NAME}
+ExecStop=/usr/bin/sudo -n ${HELPER} disconnect
+StandardOutput=append:%t/omarchy-globalprotect/${CONFIG_NAME}-gpclient.log
+StandardError=inherit
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+
+  systemctl --user daemon-reload
+  systemctl --user reset-failed "$SERVICE_NAME" 2>/dev/null || true
+  systemctl --user enable "$SERVICE_NAME" >/dev/null 2>&1
+  systemctl --user restart --no-block "$SERVICE_NAME"
+
+  if wait_for_tunnel_systemd "$timeout"; then
+    echo "✓ GlobalProtect connected via systemd"
+    omarchy-notification-send "GlobalProtect" "$connected_msg" 2>/dev/null || true
+    exit 0
+  fi
+
+  # If the user cancelled by calling globalprotect-down while connecting,
+  # the service was already disabled — exit quietly without a failure toast.
+  if ! systemctl --user is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+    exit 0
+  fi
+
+  local detail=""
+  detail=$(tail -n 3 "$GP_LOG" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g' || true)
+  if [[ "$check_browser_log" == "true" && -z "$detail" ]]; then
+    local browser_log="${XDG_RUNTIME_DIR:-/tmp}/omarchy-globalprotect-browser.log"
+    detail=$(tail -n 3 "$browser_log" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g' || true)
+  fi
+
+  disable_systemd_service
+  notify_error "GlobalProtect failed to establish a tunnel.${detail:+ $detail}"
+  exit 1
+}
+
 # Headless SAML + TOTP: gpclient drives the SAML flow, but through a hidden
 # browser wrapper (Xvfb + Chromium). The wrapper completes both the portal and
 # the gateway login (including Turnstile) and forwards the callbacks to
@@ -180,6 +329,18 @@ if [[ "$SAML" == "true" && "$HEADLESS" == "true" && -n "$TOTP" ]]; then
   fi
 
   echo "==> Performing headless SAML login with TOTP..."
+  if helper_available && systemd_available; then
+    connect_with_systemd 180 "Connected via SAML/TOTP" true
+  fi
+
+  if [[ "$AUTOSTART_MODE" == "true" ]]; then
+    if ! wait_for_network "$PORTAL_HOST" 45; then
+      notify_error "Error: Network is not ready to reach ${PORTAL_HOST:-portal}"
+      exit 1
+    fi
+  fi
+
+  disable_systemd_service
   : > "$GP_LOG"
   if helper_available; then
     "${SETSID_PREFIX[@]}" sudo -n "$HELPER" connect "$CALLING_USER" "$CONFIG_NAME" >"$GP_LOG" 2>&1 &
@@ -190,6 +351,7 @@ if [[ "$SAML" == "true" && "$HEADLESS" == "true" && -n "$TOTP" ]]; then
   echo "$VPN_PID" > "$PID_FILE"
 
   if wait_for_tunnel "$VPN_PID" 180; then
+    mark_autostart_flag
     echo "✓ GlobalProtect connected (PID: $VPN_PID)"
     omarchy-notification-send "GlobalProtect" "Connected via SAML/TOTP" 2>/dev/null || true
     wait "$VPN_PID" || true
@@ -212,6 +374,14 @@ fi
 
 # SAML without a TOTP secret: fall back to the interactive browser flow.
 if [[ "$SAML" == "true" ]]; then
+  if [[ "$AUTOSTART_MODE" == "true" ]]; then
+    if ! wait_for_network "$PORTAL_HOST" 45; then
+      notify_error "Error: Network is not ready to reach ${PORTAL_HOST:-portal}"
+      exit 1
+    fi
+  fi
+
+  disable_systemd_service
   if [[ -z "$TOTP" ]]; then
     echo "TOTP secret is empty; falling back to browser-based SAML login."
     omarchy-notification-send "GlobalProtect" "TOTP not configured; opening browser login" 2>/dev/null || true
@@ -228,6 +398,7 @@ if [[ "$SAML" == "true" ]]; then
 
   sleep 3
   if kill -0 "$VPN_PID" 2>/dev/null; then
+    mark_autostart_flag
     echo "✓ GlobalProtect connection launched (PID: $VPN_PID)"
     omarchy-notification-send "GlobalProtect" "Connection process started..." 2>/dev/null || true
     wait "$VPN_PID" || true
@@ -246,6 +417,18 @@ if [[ -z "$PASSWORD" ]]; then
   exit 1
 fi
 
+if helper_available && systemd_available; then
+  connect_with_systemd 60 "Connected" false
+fi
+
+if [[ "$AUTOSTART_MODE" == "true" ]]; then
+  if ! wait_for_network "$PORTAL_HOST" 45; then
+    notify_error "Error: Network is not ready to reach ${PORTAL_HOST:-portal}"
+    exit 1
+  fi
+fi
+
+disable_systemd_service
 CONNECT_ARGS+=("--passwd-on-stdin")
 : > "$GP_LOG"
 if helper_available; then
@@ -257,6 +440,7 @@ VPN_PID=$!
 echo "$VPN_PID" > "$PID_FILE"
 
 if wait_for_tunnel "$VPN_PID" 60; then
+  mark_autostart_flag
   echo "✓ GlobalProtect connected (PID: $VPN_PID)"
   omarchy-notification-send "GlobalProtect" "Connected" 2>/dev/null || true
   wait "$VPN_PID" || true

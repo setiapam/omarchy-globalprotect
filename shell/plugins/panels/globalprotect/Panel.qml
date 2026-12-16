@@ -38,6 +38,7 @@ Panel {
   // the real tunnel state instead of staying dim.
   Service {
     id: localVpn
+    autostart: false
   }
 
   // The service can load after the widget, so resolve it with retries instead

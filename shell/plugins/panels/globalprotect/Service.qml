@@ -9,6 +9,7 @@ Item {
   // all share this one object through bar.shell.serviceFor().
   property var shell: null
   property var manifest: null
+  property bool autostart: true
 
   readonly property string moduleName: "setiapam.globalprotect"
 
@@ -35,14 +36,17 @@ Item {
 
   function toggle() {
     if (uiActive) down()
-    else up()
+    else up(false)
   }
 
-  function up() {
+  function up(isAutostart) {
     if (upProc.running) return
     _desired = 1
     status = "connecting"
     lastError = ""
+    upProc.command = isAutostart === true
+      ? ["bash", "-c", "~/.config/omarchy/plugins/setiapam.globalprotect/bin/omarchy-globalprotect-up --autostart"]
+      : ["bash", "-c", "~/.config/omarchy/plugins/setiapam.globalprotect/bin/omarchy-globalprotect-up"]
     upProc.running = true
   }
 
@@ -121,5 +125,23 @@ Item {
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refresh()
+  }
+
+  Process {
+    id: autostartProc
+    command: ["bash", "-c", "if [[ -f ~/.config/globalprotect/.autostart ]] && ! ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -qE '^(gpd|tun)[0-9]*$'; then echo 'autostart'; fi"]
+    stdout: SplitParser {
+      onRead: function(data) {
+        if (data.trim() === "autostart") {
+          root.up(true)
+        }
+      }
+    }
+  }
+
+  Component.onCompleted: {
+    if (root.autostart) {
+      autostartProc.running = true
+    }
   }
 }

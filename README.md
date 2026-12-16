@@ -37,6 +37,13 @@ session cookies without opening a browser.
 - **Password login**: `saml = false` uses the classic username/password flow.
 - **Config UI**: edit the portal, credentials, TOTP secret, and advanced flags
   directly from the bar popup.
+- **Auto-connect across reboots**: remembers your last connected state. With
+  the passwordless helper installed, headless SAML + TOTP and password logins
+  run as a user-level systemd service (`omarchy-globalprotect.service`) that
+  waits for the network before reconnecting on boot. Interactive browser SAML
+  (or connections without the helper) writes `~/.config/globalprotect/.autostart`
+  and reconnects automatically when the desktop shell starts. Disconnecting
+  clears the autostart state.
 - **Auto package detection**: shows an install hint if `gpclient` is missing.
 - **CLI**: `omarchy-globalprotect` with `up`, `down`, `status`, `auth`,
   `config`, and `install-deps`.
@@ -74,8 +81,11 @@ helper once (this is safe to re-run after plugin updates):
 
 It installs `/usr/local/lib/omarchy/globalprotect-helper` and a sudoers rule
 that whitelists only that helper, mirroring the OpenFortiVPN plugin. Connects
-and disconnects then run without a sudo or Polkit prompt. If the helper is not
-installed, the plugin falls back to `pkexec`.
+and disconnects then run without a sudo or Polkit prompt, and headless SAML +
+TOTP or password sessions automatically register a user systemd service
+(`omarchy-globalprotect.service`) so the VPN reconnects across reboots when
+left connected. If the helper is not installed, the plugin falls back to
+`pkexec` and uses a GUI autostart flag (`~/.config/globalprotect/.autostart`).
 
 When developing from a local checkout, changes to plugin QML are only picked up
 after a shell restart. Omarchy's plugin hot-reload rescans the manifest but
