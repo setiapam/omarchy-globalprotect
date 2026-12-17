@@ -275,11 +275,10 @@ RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 Environment=GP_PORTAL=${PORTAL_HOST}
 Environment=GP_LOG=%t/omarchy-globalprotect/${CONFIG_NAME}-gpclient.log
-ExecStartPre=/bin/bash -c ': > "\$GP_LOG"; for _ in \$(seq 1 45); do if [[ -n "\$GP_PORTAL" ]]; then ip=""; read -r ip _ < <(getent ahosts "\$GP_PORTAL" 2>/dev/null || true); [[ -n "\$ip" ]] && ip route get "\$ip" >/dev/null 2>&1 && exit 0; elif ip -o route show default 2>/dev/null | grep -q .; then exit 0; fi; sleep 1; done; echo "Error: Network is not ready to reach \${GP_PORTAL:-portal}" >&2; exit 1'
-ExecStart=/usr/bin/sudo -n ${HELPER} connect ${CALLING_USER} ${CONFIG_NAME}
+ExecStartPre=/bin/bash -c 'mkdir -p "\$(dirname "\$GP_LOG")" && chmod 700 "\$(dirname "\$GP_LOG")"; : > "\$GP_LOG"; deadline=\$((SECONDS + 45)); while (( SECONDS < deadline )); do if [[ -n "\$GP_PORTAL" ]]; then ip=""; read -r ip _ < <(getent ahosts "\$GP_PORTAL" 2>/dev/null || true); [[ -n "\$ip" ]] && ip route get "\$ip" >/dev/null 2>&1 && exit 0; elif ip -o route show default 2>/dev/null | grep -q .; then exit 0; fi; sleep 1; done; msg="Error: Network is not ready to reach \${GP_PORTAL:-portal}"; echo "\$msg" >> "\$GP_LOG"; echo "\$msg" >&2; exit 1'
+ExecStart=/bin/bash -c 'mkdir -p "\$(dirname "\$GP_LOG")" && chmod 700 "\$(dirname "\$GP_LOG")"; exec /usr/bin/sudo -n "${HELPER}" connect "${CALLING_USER}" "${CONFIG_NAME}" >> "\$GP_LOG" 2>&1'
 ExecStop=/usr/bin/sudo -n ${HELPER} disconnect
-StandardOutput=append:%t/omarchy-globalprotect/${CONFIG_NAME}-gpclient.log
-StandardError=inherit
+TimeoutStartSec=90
 TimeoutStopSec=15
 Restart=on-failure
 RestartSec=10

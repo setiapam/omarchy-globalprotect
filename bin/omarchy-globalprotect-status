@@ -79,5 +79,9 @@ if [[ "$status" == "disconnected" && -z "$last_error" && -f "$GP_LOG" ]]; then
   fi
 fi
 
+if [[ "$status" == "disconnected" && -z "$last_error" && "$svc_state" == "failed" ]]; then
+  last_error="Auto-connect service failed. Check: journalctl --user -u omarchy-globalprotect.service"
+fi
+
 # Print single-line JSON.
 echo "{\"status\":\"$status\",\"pid\":\"$pid\",\"portal\":\"$portal\",\"config\":\"$CONFIG_NAME\",\"pkgInstalled\":$pkg_installed,\"uptimeSeconds\":$uptime_secs,\"lastError\":\"$last_error\"}"
